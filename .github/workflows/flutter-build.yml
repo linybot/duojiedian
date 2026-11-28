@@ -53,7 +53,7 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
   ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836" # 2025.01.13, got "/opt/artifacts/vcpkg/vcpkg: No such file or directory" with latest version
-  VERSION: "1.7.7"
+  VERSION: "1.7.8"
   NDK_VERSION: "r28c"
   #signing keys env variable checks
   ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
@@ -489,15 +489,21 @@ jobs:
           done
           OUT="./SignOutput/linybot-${{ env.VERSION }}-${{ matrix.job.arch }}.exe"
           mkdir -p ./SignOutput
-          # A portable exe without the embedded payload is a few hundred KB; fail loudly
-          # instead of publishing a stub that cannot start the client.
-          if [ -z "$PACKER" ] || [ "$BEST" -lt 5000000 ]; then
-            echo "ERROR: self-extracted exe carries no payload (best=$BEST bytes)"
+          if [ -z "$PACKER" ]; then
+            echo "ERROR: packer stub was not built"
             exit 1
           fi
-          mv "$PACKER" "$OUT"
+          cp "$PACKER" "$OUT"
+          # include_bytes! of data.bin proved unreliable in CI (a 13 MB blob still
+          # produced a ~346 KB stub), so the payload is attached as an RDPKG RCDATA
+          # resource on the copied exe; bin_reader reads that resource at startup.
+          python3 ./libs/portable/inject_payload.py "$OUT" ./libs/portable/data.bin
           size=$(stat -c%s "$OUT")
           echo "self-extracted exe size: $size bytes"
+          if [ "$size" -lt 5000000 ]; then
+            echo "ERROR: self-extracted exe carries no payload ($size bytes)"
+            exit 1
+          fi
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
@@ -803,13 +809,21 @@ jobs:
           done
           OUT="./SignOutput/linybot-${{ env.VERSION }}-${{ matrix.job.arch }}-sciter.exe"
           mkdir -p ./SignOutput
-          if [ -z "$PACKER" ] || [ "$BEST" -lt 5000000 ]; then
-            echo "ERROR: self-extracted sciter exe carries no payload (best=$BEST bytes)"
+          if [ -z "$PACKER" ]; then
+            echo "ERROR: packer stub was not built"
             exit 1
           fi
-          mv "$PACKER" "$OUT"
+          cp "$PACKER" "$OUT"
+          # include_bytes! of data.bin proved unreliable in CI (a 13 MB blob still
+          # produced a ~346 KB stub), so the payload is attached as an RDPKG RCDATA
+          # resource on the copied exe; bin_reader reads that resource at startup.
+          python3 ./libs/portable/inject_payload.py "$OUT" ./libs/portable/data.bin
           size=$(stat -c%s "$OUT")
           echo "self-extracted sciter exe size: $size bytes"
+          if [ "$size" -lt 5000000 ]; then
+            echo "ERROR: self-extracted sciter exe carries no payload ($size bytes)"
+            exit 1
+          fi
 
       - name: Sign linybot self-extracted file
         if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != '-2'
