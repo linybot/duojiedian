@@ -29,6 +29,59 @@ const APPNAME_RUNTIME_ENV_KEY: &str = "LINYBOT_APPNAME";
 #[cfg(windows)]
 const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 
+/// The packer is built as a windows-subsystem binary, so a startup failure used to
+/// vanish without a trace. Every failure is appended here instead.
+pub(crate) fn diag_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(APP_PREFIX)
+        .join("packer.log")
+}
+
+pub(crate) fn diag(msg: &str) {
+    eprintln!("{}", msg);
+    let path = diag_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{}", msg);
+    }
+}
+
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(text)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(windows)]
+fn fatal_dialog(msg: &str) {
+    use winapi::um::winuser::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let body = wide(&format!(
+        "Linybot 启动失败 / failed to start:\n\n{}\n\n日志 / log:\n{}",
+        msg,
+        diag_path().display()
+    ));
+    let title = wide("Linybot");
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 // The extraction directory follows whatever executable the payload asks for, so a
 // custom client gets its own directory instead of sharing Linybot's. Falls back to
 // APP_PREFIX when no package is injected, which keeps stock builds unchanged.
@@ -295,6 +348,10 @@ fn main() -> Result<(), String> {
     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
     #[cfg(not(windows))]
     let quick_support = false;
+    // Headless probing (CI smoke test) must never pop a dialog.
+    let headless = args
+        .iter()
+        .any(|arg| arg == "--selftest" || arg == "--headless");
 
     #[cfg(windows)]
     if args.first().is_some_and(|arg| arg == "--update") {
@@ -304,7 +361,25 @@ fn main() -> Result<(), String> {
     }
 
     let mut ui = false;
-    let reader = BinaryReader::new()?;
+    let reader = match BinaryReader::new() {
+        Ok(reader) => reader,
+        Err(err) => {
+            diag(&format!("payload load failed: {err}"));
+            if !headless {
+                #[cfg(windows)]
+                fatal_dialog(&err);
+            }
+            return Err(err);
+        }
+    };
+    if args.iter().any(|arg| arg == "--selftest") {
+        diag(&format!(
+            "selftest ok: {} files, exe={}",
+            reader.files.len(),
+            reader.exe
+        ));
+        return Ok(());
+    }
     if let Some(exe) = setup(
         reader,
         None,
@@ -313,9 +388,11 @@ fn main() -> Result<(), String> {
         &mut ui,
     ) {
         if click_setup {
-            // [duojiedian] A double-clicked installer behaves exactly like
-            // `--silent-install`: install silently, then stay in the tray.
-            args = vec!["--silent-install".to_owned()];
+            // [duojiedian] A double-clicked installer extracts silently and then
+            // starts the app with its normal window. Handing it `--silent-install`
+            // only installed the service and exited without any UI, which looked
+            // exactly like "the exe does not open".
+            args.clear();
         } else if quick_support {
             args = vec!["--quick_support".to_owned()];
         }

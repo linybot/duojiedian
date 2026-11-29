@@ -17,11 +17,43 @@ import sys
 RT_RCDATA = 10
 RESOURCE_NAME = "RDPKG"
 MIN_PAYLOAD = 5 * 1024 * 1024
+IDENTIFIER = b"linybot"
+MD5_LENGTH = 32
 
 
 def fail(msg):
     print("ERROR: " + msg, flush=True)
     sys.exit(1)
+
+
+def validate_blob(blob):
+    """Mirror of bin_reader::parse, so a malformed data.bin fails the build here
+    instead of producing an exe that dies on the user's desktop."""
+    if not blob.startswith(IDENTIFIER):
+        fail("payload does not start with the linybot identifier")
+    base = len(IDENTIFIER)
+    files = 0
+    while True:
+        if blob[base : base + len(IDENTIFIER)] == IDENTIFIER:
+            base += len(IDENTIFIER)
+            break
+        if base + 4 > len(blob):
+            fail("payload is truncated while reading a path length")
+        path_len = int.from_bytes(blob[base : base + 4], "big")
+        base += 4 + path_len
+        if base + 4 > len(blob):
+            fail("payload is truncated while reading a file length")
+        file_len = int.from_bytes(blob[base : base + 4], "big")
+        base += 4 + file_len + MD5_LENGTH
+        if base > len(blob):
+            fail("payload is truncated while reading file data")
+        files += 1
+        if files > 100000:
+            fail("payload does not terminate")
+    executable = blob[base:].decode("utf-8", errors="replace").strip()
+    if not executable:
+        fail("payload carries no executable name")
+    return files, executable
 
 
 def main():
@@ -42,6 +74,8 @@ def main():
         fail(f"payload {blob_path} is too small to be real ({size} bytes)")
     with open(blob_path, "rb") as f:
         blob = f.read()
+    files, executable = validate_blob(blob)
+    print(f"payload validated: {files} entries, executable={executable}", flush=True)
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.BeginUpdateResourceW.restype = ctypes.c_void_p

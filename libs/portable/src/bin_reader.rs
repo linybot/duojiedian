@@ -42,7 +42,23 @@ impl BinaryReader {
     pub fn new() -> Result<Self, String> {
         let package = read_package()?;
         let package_paths = package.0.iter().map(|f| f.path.clone()).collect();
-        let (files, exe) = merge(read_embedded()?, package);
+        // The embedded blob is only an optimisation: a stub whose include_bytes!
+        // payload failed to link (~346 KB exe) must still work off the RDPKG
+        // resource, otherwise the whole app dies before any window can appear.
+        let embedded = match read_embedded() {
+            Ok(embedded) => embedded,
+            Err(err) => {
+                crate::diag(&format!("embedded payload unusable: {err}"));
+                Default::default()
+            }
+        };
+        let (files, exe) = merge(embedded, package);
+        if files.is_empty() || exe.trim().is_empty() {
+            return Err(
+                "payload is empty: neither the embedded blob nor the RDPKG resource carries files"
+                    .to_owned(),
+            );
+        }
         Ok(Self {
             files,
             exe,
@@ -138,7 +154,24 @@ fn parse(blob: &'static [u8]) -> Option<(Vec<BinaryData>, String)> {
 
 #[cfg(windows)]
 fn read_embedded() -> Result<(Vec<BinaryData>, String), String> {
-    parse(BIN_DATA).ok_or_else(|| "bin file is not valid!".to_owned())
+    if let Some(parsed) = parse(BIN_DATA) {
+        return Ok(parsed);
+    }
+    // Local builds often ship the blob next to the exe instead of linking it in.
+    if let Some(parsed) = read_sidecar() {
+        return Ok(parsed);
+    }
+    Err(format!(
+        "embedded blob is missing or malformed ({} bytes)",
+        BIN_DATA.len()
+    ))
+}
+
+#[cfg(windows)]
+fn read_sidecar() -> Option<(Vec<BinaryData>, String)> {
+    let exe = std::env::current_exe().ok()?;
+    let blob = fs::read(exe.parent()?.join("data.bin")).ok()?;
+    parse(Box::leak(blob.into_boxed_slice()))
 }
 
 #[cfg(not(windows))]

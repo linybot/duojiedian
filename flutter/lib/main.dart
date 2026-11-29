@@ -406,7 +406,9 @@ WindowOptions getHiddenTitleBarWindowOptions(
     Size? size,
     bool center = false,
     bool? alwaysOnTop,
-    bool skipTaskbar = false}) {
+    // [duojiedian] No window ever gets a taskbar button or a Task Manager
+    // "Apps" entry; the app lives in the tray only.
+    bool skipTaskbar = true}) {
   var defaultTitleBarStyle = TitleBarStyle.hidden;
   // we do not hide titlebar on win7 because of the frame overflow.
   if (kUseCompatibleUiMode) {
@@ -454,10 +456,6 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _updateOrientation();
-      // [duojiedian] Warn once about antivirus false positives on the main window.
-      if (!isDesktop || desktopType == DesktopType.main) {
-        showAntivirusTipIfNeeded();
-      }
     });
   }
 
