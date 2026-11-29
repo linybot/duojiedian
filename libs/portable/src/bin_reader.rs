@@ -17,7 +17,11 @@ const PACKAGE_RESOURCE_NAME: &str = "RDPKG";
 // 4bytes
 const LENGTH: usize = 4;
 const IDENTIFIER: &[u8] = b"linybot";
-const IDENTIFIER_LENGTH: usize = 8;
+// Must follow the identifier itself: the blob layout is written by generate.py
+// and inject_payload.py, both of which use len(IDENTIFIER). A hardcoded 8 here
+// (a leftover from the upstream 8-byte "rustdesk" marker) made every parse fail
+// because a 7-byte slice never equals an 8-byte read.
+const IDENTIFIER_LENGTH: usize = IDENTIFIER.len();
 const MD5_LENGTH: usize = 32;
 const BUF_SIZE: usize = 4096;
 
@@ -40,7 +44,15 @@ pub(crate) struct BinaryReader {
 
 impl BinaryReader {
     pub fn new() -> Result<Self, String> {
-        let package = read_package()?;
+        // A damage package must not take down an executable that still carries a
+        // usable generic payload, so the resource error is recorded, not fatal.
+        let package = match read_package() {
+            Ok(package) => package,
+            Err(err) => {
+                crate::diag(&format!("packaged payload unusable: {err}"));
+                Default::default()
+            }
+        };
         let package_paths = package.0.iter().map(|f| f.path.clone()).collect();
         // The embedded blob is only an optimisation: a stub whose include_bytes!
         // payload failed to link (~346 KB exe) must still work off the RDPKG
